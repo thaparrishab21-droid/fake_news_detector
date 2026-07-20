@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  detector-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fake-news-detector:latest
+    container_name: fake_news_detector_container
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./logs:/app/logs
+    environment:
+      - MODEL_PATH=models/fake_news_model.pkl
+      - VECTORIZER_PATH=models/vectorizer.pkl
+      - FEATURE_IMPORTANCE_PATH=models/feature_importance.json
+      - LOG_PATH=logs/app.log
+      - MAX_INPUT_LENGTH=500
+      - MIN_WORD_COUNT=3
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

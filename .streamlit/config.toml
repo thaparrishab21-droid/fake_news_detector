@@ -1,0 +1,17 @@
+[client]
+# Do not show raw Python error details to users in production to avoid leaking internals
+showErrorDetails = false
+
+[server]
+# Enable headless server mode
+headless = true
+# Enable cross-site request forgery protection
+enableXsrfProtection = true
+# Restrict CORS requests for security (set to false to prevent unauthorized domains from fetching site sockets)
+enableCORS = false
+# Restrict maximum upload payload size to 2MB to prevent memory exhaustion DoS attacks
+maxUploadSize = 2
+
+[browser]
+# Turn off telemetry tracking for data privacy
+gatherUsageStats = false
