@@ -1,372 +1,219 @@
-import streamlit as st
-import joblib
-import json
-import time
 import os
 import re
-from datetime import datetime
+import time
+import logging
+import streamlit as st
+import joblib
 
-# Import custom modules
-import config
-from utils import clean_headline, setup_logger
+# Ensure logs directory exists
+os.makedirs("logs", exist_ok=True)
 
-# ==========================================
-# PAGE INITIALIZATION & AESTHETICS
-# ==========================================
+# Configure simple logging to file
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler("logs/app.log", encoding="utf-8")
+    ]
+)
+logger = logging.getLogger("app")
+
+# ==========================
+# PAGE SETTINGS
+# ==========================
 
 st.set_page_config(
-    page_title="Fake News Detector Pro",
+    page_title="Fake News Detector",
     page_icon="📰",
-    layout="centered",
-    initial_sidebar_state="expanded"
+    layout="centered"
 )
 
-# Custom CSS for styling
-st.markdown(
-    """
-    <style>
-    /* Styling cards for results */
-    .fake-card {
-        background-color: rgba(239, 68, 68, 0.1);
-        border: 1px solid rgba(239, 68, 68, 0.3);
-        padding: 1.5rem;
-        border-radius: 0.75rem;
-        margin-top: 1rem;
-        margin-bottom: 1rem;
-        color: #fca5a5;
-    }
-    .real-card {
-        background-color: rgba(16, 185, 129, 0.1);
-        border: 1px solid rgba(16, 185, 129, 0.3);
-        padding: 1.5rem;
-        border-radius: 0.75rem;
-        margin-top: 1rem;
-        margin-bottom: 1rem;
-        color: #6ee7b7;
-    }
-    
-    /* Interactive word badges for explainability */
-    .word-badge {
-        display: inline-block;
-        padding: 0.15rem 0.4rem;
-        border-radius: 0.25rem;
-        font-weight: 600;
-        margin: 0 0.1rem;
-        font-size: 0.95rem;
-    }
-    .word-fake {
-        background-color: rgba(239, 68, 68, 0.2);
-        color: #ef4444 !important;
-        border: 1px solid rgba(239, 68, 68, 0.4);
-    }
-    .word-real {
-        background-color: rgba(16, 185, 129, 0.2);
-        color: #10b981 !important;
-        border: 1px solid rgba(16, 185, 129, 0.4);
-    }
-    
-    /* Global styling enhancements */
-    .main .block-container {
-        padding-top: 2rem;
-    }
-    h1 {
-        font-family: 'Inter', sans-serif;
-        font-weight: 800;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True
-)
+# ==========================
+# LOAD MODEL (Global Error Handling)
+# ==========================
 
-# Initialize logger
+model_path = "models/fake_news_model.pkl"
+vectorizer_path = "models/vectorizer.pkl"
+
 try:
-    logger = setup_logger("app", config.LOG_PATH)
+    model = joblib.load(model_path)
+    vectorizer = joblib.load(vectorizer_path)
 except Exception as e:
-    # Fail-safe to default streamlit printing if logger setup fails
-    logger = None
-    st.error(f"Logger setup failed: {str(e)}")
-
-# ==========================================
-# SECURE MODEL LOADING (GLOBAL ERROR HANDLING)
-# ==========================================
-
-@st.cache_resource
-def load_model_artifacts():
-    """
-    Loads machine learning artifacts. Throws exception if files are missing.
-    """
-    if not os.path.exists(config.MODEL_PATH) or not os.path.exists(config.VECTORIZER_PATH):
-        raise FileNotFoundError("Model binary files are missing.")
-        
-    model = joblib.load(config.MODEL_PATH)
-    vectorizer = joblib.load(config.VECTORIZER_PATH)
-    
-    # Load feature importance if it exists
-    feature_importance = None
-    if os.path.exists(config.FEATURE_IMPORTANCE_PATH):
-        with open(config.FEATURE_IMPORTANCE_PATH, "r", encoding="utf-8") as f:
-            feature_importance = json.load(f)
-            
-    return model, vectorizer, feature_importance
-
-
-# Safe load models
-model_loaded = False
-try:
-    model, vectorizer, feature_importance = load_model_artifacts()
-    model_loaded = True
-except Exception as e:
-    if logger:
-        logger.error(f"Failed to load model artifacts: {str(e)}", exc_info=True)
-    st.error("🚨 **System Configuration Error**: Model artifacts could not be loaded.")
-    st.warning("Please ensure the ML pipeline has been executed first by running: `python train.py`")
-    st.info("If running locally, check that the model binaries exist in the `models/` directory.")
+    st.error("🚨 **System Error**: Model files could not be loaded.")
+    st.warning("Please run the training pipeline first to generate the model: `python train.py`")
     st.stop()
 
-# ==========================================
-# HELPERS
-# ==========================================
+# ==========================
+# TEXT CLEANING HELPER
+# ==========================
 
-def get_word_contributions(headline, vectorizer, model):
+def clean_headline(text):
     """
-    Identifies which words in the headline drive FAKE or REAL predictions
-    using the model's coefficients.
+    Cleans a news headline by removing metadata bracket markers,
+    parentheses, common sensationalist prefixes, and extra whitespace.
     """
-    # Tokenize headline preserving spaces
-    tokens = re.split(r'(\s+)', headline)
-    highlighted = []
-    
-    vocab = vectorizer.vocabulary_
-    coefs = model.coef_[0]
-    
-    # Classes are ['FAKE', 'REAL'], so positive coef leans REAL, negative leans FAKE
-    for token in tokens:
-        clean_tok = re.sub(r'[^\w]', '', token).lower()
-        if clean_tok in vocab:
-            vocab_idx = vocab[clean_tok]
-            coef = coefs[vocab_idx]
-            
-            # Threshold to highlight significant words
-            if coef < -0.4:
-                highlighted.append(
-                    f'<span class="word-badge word-fake" title="Leans FAKE (coefficient: {coef:.2f})">{token}</span>'
-                )
-            elif coef > 0.4:
-                highlighted.append(
-                    f'<span class="word-badge word-real" title="Leans REAL (coefficient: {coef:.2f})">{token}</span>'
-                )
-            else:
-                highlighted.append(token)
-        else:
-            highlighted.append(token)
-            
-    return "".join(highlighted)
+    if not isinstance(text, str):
+        return ""
+    # Remove text in brackets like [VIDEO], [PHOTOS], [WATCH], [BREAKING]
+    text = re.sub(r'\[.*?\]', '', text)
+    # Remove text in parentheses like (IMAGES)
+    text = re.sub(r'\(.*?\)', '', text)
+    # Remove common prefixes like WATCH:, VIDEO:, PHOTOS:, BREAKING:
+    text = re.sub(
+        r'(WATCH|VIDEO|PHOTOS|BREAKING|UPDATE|ALERT|JUST IN|COURT DOCUMENT|PDF):\s*',
+        '',
+        text,
+        flags=re.IGNORECASE
+    )
+    # Replace multiple spaces with a single space and strip whitespace
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text
 
-# ==========================================
-# SESSION STATE / RATE LIMITING
-# ==========================================
+# ==========================
+# TITLE
+# ==========================
 
-if "request_timestamps" not in st.session_state:
-    st.session_state.request_timestamps = []
+st.title("📰 Fake News Detector")
 
-# ==========================================
-# WEB APPLICATION HEADER
-# ==========================================
-
-st.title("📰 Fake News Detector Pro")
 st.markdown(
     """
-    Validate news headlines instantly using an optimized Natural Language Processing (NLP) classifier.
-    *Enhanced for secure production deployment.*
+    Detect whether a news headline is **REAL** or **FAKE**
+    using Machine Learning and NLP.
     """
 )
+
 st.divider()
 
-# ==========================================
-# MAIN INTERFACE
-# ==========================================
+# ==========================
+# INPUT
+# ==========================
 
-# Form input
 news_text = st.text_area(
     "Enter News Headline",
-    placeholder="e.g. Scientists discover new water source on Mars...",
-    height=120,
-    help="Enter a news headline to inspect. Maximum length is 500 characters."
+    placeholder="Example: Government announces new education policy",
+    height=150
 )
 
-col1, col2, col3 = st.columns([1, 2, 1])
-with col2:
-    predict_btn = st.button("🔍 Analyze Headline", use_container_width=True)
+# ==========================
+# BUTTON
+# ==========================
 
-# Process prediction
+col1, col2, col3 = st.columns([1, 2, 1])
+
+with col2:
+    predict_btn = st.button(
+        "🔍 Detect News",
+        use_container_width=True
+    )
+
+# ==========================
+# PREDICTION (With Validation and Logging)
+# ==========================
+
 if predict_btn:
     start_time = time.time()
-    
-    # 1. API Rate Limiting (Session-based)
-    now = time.time()
-    st.session_state.request_timestamps = [t for t in st.session_state.request_timestamps if now - t < 10]
-    if len(st.session_state.request_timestamps) >= 5:
-        st.error("⚠️ **Rate Limit Exceeded**: Max 5 requests per 10 seconds. Please slow down.")
-        if logger:
-            logger.warning("Rate limit exceeded for user session.")
-        st.stop()
-    
-    st.session_state.request_timestamps.append(now)
 
-    # 2. Input Validation
-    # Reject empty input
+    # 1. Input Validation: Check empty input
     if news_text.strip() == "":
-        st.warning("⚠️ **Input Error**: Please enter a news headline to analyze.")
+        st.warning("⚠️ Please enter a news headline.")
         st.stop()
-        
-    # Reject extremely long input (DoS prevention)
-    if len(news_text) > config.MAX_INPUT_LENGTH:
-        st.error(
-            f"⚠️ **Security Warning**: Input length ({len(news_text)} chars) exceeds the "
-            f"maximum payload limit of {config.MAX_INPUT_LENGTH} characters."
-        )
-        if logger:
-            logger.warning(f"Payload limit exceeded. Input length: {len(news_text)} characters.")
+
+    # 2. Input Validation: Limit extremely large inputs (DoS prevention)
+    if len(news_text) > 500:
+        st.error("⚠️ Security Warning: Input headline is too long (maximum 500 characters).")
         st.stop()
-        
-    # Reject insufficient words
+
+    # 3. Input Validation: Reject random gibberish (less than 3 words)
     word_count = len(news_text.split())
-    if word_count < config.MIN_WORD_COUNT:
-        st.warning(f"⚠️ **Validation Error**: Headline must contain at least {config.MIN_WORD_COUNT} words.")
+    if word_count < 3:
+        st.warning("⚠️ Please enter a meaningful news headline (at least 3 words).")
         st.stop()
 
-    # 3. Model Inference with Error Handling
-    try:
-        # Preprocess text
-        cleaned_text = clean_headline(news_text)
-        
-        # Check if text is blank after cleaning
-        if cleaned_text == "":
-            st.warning("⚠️ **Validation Error**: Headline contains only invalid characters or symbols.")
-            st.stop()
-            
-        # Vectorize and Predict
-        vectorized_text = vectorizer.transform([cleaned_text])
-        prediction = model.predict(vectorized_text)[0]
-        
-        # Confidence score (decision function value)
-        score = model.decision_function(vectorized_text)[0]
-        confidence = abs(score)
-        # Approximate confidence percentage mapping
-        confidence_percent = min(confidence * 20, 100)
-        
-        duration = time.time() - start_time
-        
-        # 4. Structured Logging (Privacy Preserving)
-        # Log metadata only - NEVER log the raw user text to protect confidentiality
-        if logger:
-            logger.info(
-                "Prediction generated successfully.",
-                extra={
-                    "extra_data": {
-                        "input_length_chars": len(news_text),
-                        "input_words_count": word_count,
-                        "prediction": prediction,
-                        "confidence_score": float(score),
-                        "processing_time_seconds": duration
-                    }
-                }
-            )
+    # High Issue Fix: Clean input before passing it to vectorizer
+    cleaned_headline = clean_headline(news_text)
+    
+    if cleaned_headline == "":
+        st.warning("⚠️ Input contains only symbols or tags. Please enter a valid news headline.")
+        st.stop()
 
-        # 5. Display Results
-        st.subheader("📊 Analysis Result")
-        
-        # Highlighted text explanation
-        highlighted_html = get_word_contributions(news_text, vectorizer, model)
-        
-        if prediction == "FAKE":
-            st.markdown(
-                f"""
-                <div class="fake-card">
-                    <h4>🚨 FAKE NEWS DETECTED</h4>
-                    <p>The model classified this headline as <strong>FAKE</strong> with a metric confidence of <strong>{confidence_percent:.1f}%</strong>.</p>
-                </div>
-                """,
-                unsafe_allow_html=True
-            )
-            st.progress(confidence_percent / 100.0)
-        else:
-            st.markdown(
-                f"""
-                <div class="real-card">
-                    <h4>✅ REAL NEWS DETECTED</h4>
-                    <p>The model classified this headline as <strong>REAL</strong> with a metric confidence of <strong>{confidence_percent:.1f}%</strong>.</p>
-                </div>
-                """,
-                unsafe_allow_html=True
-            )
-            st.progress(confidence_percent / 100.0)
-            
-        st.metric(label="Decision confidence", value=f"{confidence_percent:.1f}%")
-        
-        # Explainability output
-        st.markdown("### 🔍 Model Explainability")
-        st.markdown(
-            "The badges below highlight the words that had the most influence on the model's decision: "
-            "<span class='word-badge word-fake'>Red</span> words pull towards **FAKE**, while "
-            "<span class='word-badge word-real'>Green</span> words pull towards **REAL**.",
-            unsafe_allow_html=True
-        )
-        st.markdown(
-            f"<div style='background-color:#1e293b; padding:1.2rem; border-radius:0.5rem; margin-top:0.5rem; line-height:2.2;'>"
-            f"{highlighted_html}"
-            f"</div>",
-            unsafe_allow_html=True
-        )
-        
-    except Exception as prediction_err:
-        if logger:
-            logger.error(f"Prediction failed: {str(prediction_err)}", exc_info=True)
-        st.error("🚨 **Inference Error**: An unexpected error occurred while analyzing the text.")
-        st.info("If the issue persists, please contact the administrator.")
+    # Show entered text
+    st.subheader("📝 Entered Headline")
+    st.info(news_text)
 
-# ==========================================
+    # Convert text using vectorizer
+    news_vector = vectorizer.transform([cleaned_headline])
+
+    # Predict
+    prediction = model.predict(news_vector)
+
+    # Confidence calculation
+    score = model.decision_function(news_vector)
+    confidence = abs(score[0])
+    confidence_percent = min(confidence * 20, 100)
+
+    # Medium Issue Fix: Structured Logging (Privacy Preserving - no raw text)
+    duration = time.time() - start_time
+    logger.info(
+        f"Prediction: {prediction[0]} | Confidence: {confidence_percent:.1f}% | "
+        f"Length: {len(news_text)} chars | Words: {word_count} | Duration: {duration:.4f}s"
+    )
+
+    st.divider()
+
+    st.subheader("📊 Prediction Result")
+
+    if prediction[0] == "FAKE":
+        st.error("🚨 FAKE NEWS DETECTED")
+        st.progress(confidence_percent / 100)
+    else:
+        st.success("✅ REAL NEWS DETECTED")
+        st.progress(confidence_percent / 100)
+
+    st.metric(
+        label="Confidence",
+        value=f"{confidence_percent:.1f}%"
+    )
+
+# ==========================
 # SIDEBAR
-# ==========================================
+# ==========================
 
 with st.sidebar:
-    st.header("📌 About the Model")
+    st.header("📌 About")
     st.write(
         """
-        This is a production-hardened Fake News Detector.
-        
-        **Model Details:**
-        - Classifier: TF-IDF + SGD (Linear Support Vector Machine equivalent)
-        - Vectorizer Vocab Size: 10,000 features
-        - Training Dataset Size: ~38.7k headlines (ISOT dataset)
-        - Test Accuracy: **91.9%** (Deduplicated & bracket cleaned)
+        This project uses:
+
+        - TF-IDF Vectorization
+        - SGD Classifier (Support Vector Machine equivalent)
+        - Scikit-learn
+        - Streamlit
         """
     )
-    st.divider()
-    
-    # Display overall feature importance in sidebar
-    if feature_importance:
-        st.subheader("🔥 Top Model Signals")
-        
-        tab1, tab2 = st.tabs(["Fake Signals", "Real Signals"])
-        with tab1:
-            st.markdown("*Words highly predictive of FAKE headlines:*")
-            fake_table = "| Word | Score |\n|---|---|\n"
-            for item in feature_importance["top_fake"][:10]:
-                fake_table += f"| `{item['word']}` | {item['coef']:.2f} |\n"
-            st.markdown(fake_table)
-            
-        with tab2:
-            st.markdown("*Words highly predictive of REAL headlines:*")
-            real_table = "| Word | Score |\n|---|---|\n"
-            for item in feature_importance["top_real"][:10]:
-                real_table += f"| `{item['word']}` | {item['coef']:.2f} |\n"
-            st.markdown(real_table)
 
-# ==========================================
+    st.divider()
+
+    st.metric(
+        "Dataset Size",
+        "38,729"
+    )
+
+    st.metric(
+        "Model",
+        "SGD Classifier"
+    )
+
+    st.metric(
+        "Task",
+        "Fake News Detection"
+    )
+
+# ==========================
 # FOOTER
-# ==========================================
+# ==========================
+
 st.divider()
+
 st.caption(
-    "🔒 Secure execution environment. All inputs are sanitized, and raw text is not logged."
+    "Built using Scikit-learn, TF-IDF Vectorization and Streamlit."
 )
